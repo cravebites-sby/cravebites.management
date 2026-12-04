@@ -335,6 +335,13 @@ svg.chart{display:block; width:100%; height:auto; overflow:visible}
 .cal .ev.posted{background:var(--good-bg); color:var(--good)}
 .stack{display:flex; flex-direction:column; gap:14px}
 .row-split{display:flex; gap:14px; flex-wrap:wrap; align-items:center}
+/* ---------- cloud sync status ---------- */
+.sync{display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--side-ink-dim); padding:0 4px 10px; line-height:1.3; flex-basis:100%}
+.sync .sdot{width:7px; height:7px; border-radius:50%; background:var(--side-ink-dim); flex:none}
+.sync[data-st="ok"] .sdot{background:#8CBB7E}
+.sync[data-st="busy"] .sdot{background:#DFB25C}
+.sync[data-st="warn"] .sdot,.sync[data-st="off"] .sdot{background:#E08A72}
+.side-foot{flex-wrap:wrap}
 .sr{position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap}
 </style>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}img{max-width:100%}[hidden]{display:none!important}</style>
@@ -363,6 +370,7 @@ svg.chart{display:block; width:100%; height:auto; overflow:visible}
       <button class="navbtn" data-view="settings"><span class="ic">⚙</span>Settings &amp; backup</button>
     </nav>
     <div class="side-foot">
+      <div class="sync" id="syncState" data-st="off" hidden><span class="sdot"></span>Menghubungkan…</div>
       <button id="themeBtn" title="Switch light / dark">◐ Theme</button>
       <button id="backupBtn" title="Download a backup file">⤓ Backup</button>
     </div>
@@ -383,6 +391,7 @@ svg.chart{display:block; width:100%; height:auto; overflow:visible}
 </div>
 <div id="modalRoot"></div>
 <div id="toastRoot"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
 
 
 <script>
@@ -491,7 +500,10 @@ function saveLocal(){
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
   catch (e) { toast("Could not save — browser storage is full or blocked"); }
 }
-function save(){ saveLocal(); }
+function save(){
+  saveLocal();
+  if (typeof queuePush === "function") queuePush();
+}
 function load(){
   try {
     const raw = localStorage.getItem(KEY);
@@ -2368,6 +2380,205 @@ function contentForm(c){
 </script>
 
 <script>
+/* =========================================================================
+   Cloud sync (Supabase) — no password
+   - All data lives in one row of table `app_state` (id = "main").
+   - Every device that opens the link reads and writes that same row.
+   - This browser keeps a copy, so the app still opens when the internet drops.
+   ========================================================================= */
+const CLOUD = {
+  enabled: true,                                   /* false = browser only */
+  url:     "https://qzojawubkzatanxmbsme.supabase.co", /* Supabase → Settings → API → Project URL */
+  key:     "sb_publishable_pOxFspxVuJnSjt_qqwuCPA_A2CcaLHO",
+  table:   "app_state",
+  row:     "main"
+};
+let sb = null;
+const cloud = { ready: false, lastAt: null, dirty: false, timer: null, busy: false, error: "" };
+
+const lsGet = k => { try { return localStorage.getItem(KEY + k) || ""; } catch (e) { return ""; } };
+const lsSet = (k, v) => { try { v ? localStorage.setItem(KEY + k, v) : localStorage.removeItem(KEY + k); } catch (e) {} };
+const cloudURL = () => (CLOUD.url || lsGet(".sburl")).replace(/\/+$/, "");
+const syncedHere = () => lsGet(".synced") === "1";
+const markSynced = () => lsSet(".synced", "1");
+const setLastAt = v => { cloud.lastAt = v; lsSet(".lastAt", v || ""); };
+const hhmm = d => { const x = d ? new Date(d) : new Date(); return String(x.getHours()).padStart(2, "0") + ":" + String(x.getMinutes()).padStart(2, "0"); };
+
+function setSync(st, txt){
+  cloud.status = txt;
+  const el = $("#syncState");
+  if (!el) return;
+  el.hidden = false; el.dataset.st = st;
+  el.innerHTML = '<span class="sdot"></span>' + esc(txt);
+}
+
+function makeClient(){
+  const url = cloudURL();
+  if (!url || !window.supabase) return null;
+  sb = window.supabase.createClient(url, CLOUD.key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return sb;
+}
+const fetchRow = () => sb.from(CLOUD.table).select("data, updated_at").eq("id", CLOUD.row).maybeSingle();
+
+/* called by save() after every change */
+function queuePush(){
+  if (!cloud.ready) return;
+  cloud.dirty = true; lsSet(".dirty", "1");
+  setSync("busy", "Menyimpan…");
+  clearTimeout(cloud.timer);
+  cloud.timer = setTimeout(() => pushNow(false), 900);
+}
+
+async function pushNow(force){
+  if (!cloud.ready) return;
+  if (cloud.busy){ clearTimeout(cloud.timer); cloud.timer = setTimeout(() => pushNow(force), 700); return; }
+  cloud.busy = true;
+  try {
+    const now = new Date().toISOString();
+    let q = sb.from(CLOUD.table).update({ data: S, updated_at: now }).eq("id", CLOUD.row);
+    if (!force && cloud.lastAt) q = q.eq("updated_at", cloud.lastAt);   /* only if nobody saved in between */
+    const { data, error } = await q.select("updated_at");
+    if (error) throw error;
+    cloud.busy = false;
+    if (!data || !data.length) return conflict();
+    setLastAt(data[0].updated_at); cloud.dirty = false; lsSet(".dirty", ""); markSynced();
+    setSync("ok", "Tersimpan di cloud · " + hhmm());
+  } catch (e) {
+    cloud.busy = false;
+    setSync("off", "Offline — tersimpan di perangkat ini");
+  }
+}
+
+function applyRemote(row, msg){
+  S = row.data;
+  normalizeState();
+  saveLocal();
+  setLastAt(row.updated_at); cloud.ready = true; cloud.dirty = false; lsSet(".dirty", "");
+  markSynced(); render();
+  setSync("ok", "Tersimpan di cloud · " + hhmm(row.updated_at));
+  if (msg) toast(msg);
+}
+
+const countsOf = st => (st.orders || []).length + " order · " + (st.expenses || []).length + " expense · " + (st.products || []).length + " produk";
+
+async function conflict(){
+  const { data, error } = await fetchRow();
+  if (error){ setSync("off", "Offline — tersimpan di perangkat ini"); return; }
+  if (!data) return pushNow(true);
+  setSync("warn", "Ada versi lebih baru di cloud");
+  openModal({
+    title: "Data sudah diubah dari perangkat lain", size: "narrow",
+    body: '<p style="margin:0">Ada yang menyimpan data di cloud pada <b>' + fdate(iso(data.updated_at), true) + " " + hhmm(data.updated_at) +
+      "</b>, setelah perangkat ini terakhir memuat data.</p>" +
+      '<div class="sumline"><span>Di cloud</span><span>' + esc(countsOf(data.data)) + "</span></div>" +
+      '<div class="sumline"><span>Di perangkat ini</span><span>' + esc(countsOf(S)) + "</span></div>" +
+      '<p class="muted" style="margin:0;font-size:12.5px">Pilih <b>Muat data terbaru</b> kalau ragu — perubahan terakhirmu di perangkat ini mungkin perlu diketik ulang.</p>',
+    cancelText: "Nanti", saveText: "Muat data terbaru",
+    footLeft: '<button class="btn danger left" id="cfMine">Timpa cloud dengan versi saya</button>',
+    onOpen: (w, close) => { $("#cfMine", w).onclick = () => { close(); pushNow(true); }; },
+    onSave: () => { applyRemote(data, "Data terbaru dimuat dari cloud"); }
+  });
+}
+
+/* first connection on a device that already holds its own real data */
+function chooseSource(row){
+  return new Promise(resolve => {
+    openModal({
+      title: "Pakai data yang mana?", size: "narrow",
+      body: '<p style="margin:0">Cloud sudah berisi data, dan perangkat ini juga punya data sendiri yang berbeda.</p>' +
+        '<div class="sumline"><span>Di cloud</span><span>' + esc(countsOf(row.data)) + "</span></div>" +
+        '<div class="sumline"><span>Di perangkat ini</span><span>' + esc(countsOf(S)) + "</span></div>" +
+        '<p class="muted" style="margin:0;font-size:12.5px">Data perangkat ini tetap disimpan sebagai cadangan di browser, apa pun pilihanmu.</p>',
+      cancelText: "Pakai data cloud", saveText: "Pakai data perangkat ini",
+      onOpen: (w) => {
+        $$("[data-close]", w).forEach(b => b.addEventListener("click", () => resolve("cloud")));
+        w.addEventListener("click", e => { if (e.target === w) resolve("cloud"); });
+      },
+      onSave: () => { resolve("local"); }
+    });
+  });
+}
+
+async function connectCloud(){
+  if (!CLOUD.enabled) return;
+  if (!cloudURL()){ setSync("off", "Belum terhubung ke cloud — isi Project URL di Settings"); return; }
+  if (!window.supabase){ setSync("off", "Offline — tersimpan di perangkat ini"); return; }
+  if (!sb) makeClient();
+  setSync("busy", "Menghubungkan ke cloud…");
+  const { data, error } = await fetchRow();
+  if (error){
+    cloud.error = error.message || "";
+    const setupMissing = /app_state|schema cache|does not exist|permission|42501|42P01/i.test(cloud.error);
+    if (!setupMissing && lsGet(".synced") === "1"){        /* no internet: keep working, upload later */
+      cloud.ready = true; setLastAt(lsGet(".lastAt") || null);
+      if (lsGet(".dirty") === "1") cloud.dirty = true;
+    }
+    setSync("off", setupMissing ? "Cloud belum disiapkan — jalankan SQL di Supabase" : "Offline — tersimpan di perangkat ini");
+    if (currentView === "settings") render();
+    return;
+  }
+  cloud.error = "";
+  if (!data){                                             /* very first time: upload what this device has */
+    const { data: ins, error: e2 } = await sb.from(CLOUD.table).insert({ id: CLOUD.row, data: S, updated_at: new Date().toISOString() }).select("updated_at").single();
+    if (e2){ setSync("off", "Gagal menyimpan ke cloud: " + e2.message); return; }
+    setLastAt(ins.updated_at); cloud.ready = true; markSynced();
+    setSync("ok", "Tersimpan di cloud · " + hhmm());
+    toast("Data di perangkat ini sekarang tersimpan di cloud");
+    if (currentView === "settings") render();
+    return;
+  }
+  const localHasReal = !S.settings.sample && ((S.orders || []).length || (S.expenses || []).length);
+  if (localHasReal && !syncedHere() && JSON.stringify(S) !== JSON.stringify(data.data)){
+    lsSet(".before-cloud", JSON.stringify(S));
+    const pick = await chooseSource(data);
+    if (pick === "local"){ cloud.ready = true; setLastAt(data.updated_at); return pushNow(true); }
+  } else if (syncedHere() && lsGet(".dirty") === "1"){   /* edits made offline on this device go up first */
+    cloud.ready = true; cloud.dirty = true; setLastAt(lsGet(".lastAt") || data.updated_at);
+    return pushNow(false);
+  }
+  applyRemote(data);
+}
+
+async function refreshFromCloud(){
+  if (!cloud.ready || cloud.busy || document.visibilityState !== "visible") return;
+  if (cloud.dirty){ pushNow(false); return; }
+  if (modalStack.length) return;
+  const { data, error } = await fetchRow();
+  if (error){ setSync("off", "Offline — tersimpan di perangkat ini"); return; }
+  if (data && data.updated_at !== cloud.lastAt) applyRemote(data, "Data diperbarui dari perangkat lain");
+  else if (data) setSync("ok", "Tersimpan di cloud · " + hhmm(data.updated_at));
+}
+
+/* Settings card */
+function cloudCard(){
+  const url = cloudURL();
+  return card("Cloud (Supabase)",
+    '<p class="muted" style="margin:0 0 12px;font-size:12.5px">Semua perangkat yang membuka link ini memakai data yang sama dari Supabase. ' +
+      "Data juga disimpan di browser, jadi tetap bisa dipakai saat internet putus.</p>" +
+    '<div class="sumline"><span>Status</span><span>' + esc(cloud.status || "—") + "</span></div>" +
+    (CLOUD.url ? '<div class="sumline"><span>Project URL</span><span class="muted">' + esc(CLOUD.url) + "</span></div>" :
+      '<div class="filters" style="margin-top:8px"><div class="field" style="flex:1 1 260px;max-width:420px"><label>Project URL</label>' +
+        '<input id="sbUrl" type="url" placeholder="https://abcd1234.supabase.co" value="' + esc(url) + '"></div>' +
+        '<button class="btn primary" id="sbConnect">Hubungkan</button></div>') +
+    (cloud.error ? '<p style="margin:10px 0 0;font-size:12px;color:var(--bad)">' + esc(cloud.error) + "</p>" : ""),
+    "data sama di semua perangkat");
+}
+
+function wireCloud(){
+  document.addEventListener("click", async e => {
+    if (e.target.id !== "sbConnect") return;
+    const u = ($("#sbUrl").value || "").trim();
+    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(u)){ toast("Project URL harus seperti https://abcd1234.supabase.co"); return; }
+    lsSet(".sburl", u.replace(/\/+$/, "")); sb = null;
+    await connectCloud(); render();
+  });
+  document.addEventListener("visibilitychange", refreshFromCloud);
+  window.addEventListener("online", () => { if (cloud.ready && cloud.dirty) pushNow(false); else if (!cloud.ready) connectCloud(); });
+  setInterval(refreshFromCloud, 60000);                  /* pick up other devices' changes while the tab stays open */
+}
+</script>
+
+<script>
 /* =========================== settings =========================== */
 function checkList(id, all, chosen){
   return '<div class="pill-row" id="' + id + '">' + all.map(o =>
@@ -2403,8 +2614,8 @@ function viewSettings(){
   const counts = [["orders", "orders"], ["expenses", "expenses"], ["content", "content posts"], ["products", "products"],
     ["batches", "batches"], ["inventory", "inventory items"], ["recipes", "recipes"], ["packaging", "packaging items"]];
   const data = card("Backup & restore",
-    '<p class="muted" style="margin:0 0 12px;font-size:12.5px">Your data is stored in this browser only. It stays after you close the tab, but it does not travel to your phone on its own — ' +
-    "download a backup and import it on the other device. Do this after every batch.</p>" +
+    '<p class="muted" style="margin:0 0 12px;font-size:12.5px">' + (cloud.ready ? "Your data is synced to Supabase and kept in this browser. The free Supabase plan has no automatic backups, so keep your own copy once a week." :
+      "Your data is stored in this browser. Connect Supabase above to share it across devices, or download a backup and import it on another device.") + "</p>" +
     '<div class="row-split" style="gap:9px">' +
       '<button class="btn primary" id="btnCopy">⤓ Back up my data</button>' +
       '<label class="btn" style="cursor:pointer">⤒ Import backup<input type="file" id="fileImport" accept="application/json,.json" hidden></label>' +
@@ -2414,7 +2625,7 @@ function viewSettings(){
     '<div class="muted" style="margin-top:13px;font-size:12.5px">Currently holding ' +
       counts.map(c => "<b>" + (S[c[0]] || []).length + "</b> " + c[1]).join(" · ") + "</div>", "keep your own copy");
 
-  return '<div class="chartgrid" style="grid-template-columns:minmax(0,1fr)">' + rules + lists + data + "</div>";
+  return '<div class="chartgrid" style="grid-template-columns:minmax(0,1fr)">' + (CLOUD.enabled ? cloudCard() : "") + rules + lists + data + "</div>";
 }
 
 /* =========================== backup =========================== */
@@ -2661,7 +2872,9 @@ function normalizeState(){
   if (!S){ S = seed(); saveLocal(); }
   normalizeState();
   wire();
+  wireCloud();
   render();
+  connectCloud();
 })();
 </script>
 
