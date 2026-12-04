@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Selamatkan data — crave.bites.sby</title>
+<style>
+  :root{--bg:#FBEBD0;--card:#fffaf1;--ink:#4A1C0F;--mut:#8a6a58;--line:#e6d3b4;--acc:#A47B5F;--ok:#2f7d4f;--bad:#b3261e}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px 16px 60px}
+  main{max-width:720px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  p{margin:0 0 12px}
+  .mut{color:var(--mut);font-size:13px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+  .card.best{border-color:var(--ok);box-shadow:0 0 0 2px rgba(47,125,79,.15)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{font:inherit;border:1px solid var(--ink);background:var(--ink);color:#fff;border-radius:10px;padding:9px 14px;cursor:pointer}
+  button.ghost{background:transparent;color:var(--ink)}
+  .tag{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#efe0c4;margin-right:6px}
+  .tag.ok{background:#d9eede;color:var(--ok)}
+  .tag.bad{background:#f7dcd9;color:var(--bad)}
+  textarea{width:100%;min-height:120px;margin-top:10px;font:11px/1.4 ui-monospace,Consolas,monospace;border:1px solid var(--line);border-radius:10px;padding:8px;background:#fff}
+  .big{font-size:26px;font-weight:700}
+  ol{padding-left:20px;margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+  <h1>Selamatkan data crave.bites.sby</h1>
+  <p class="mut">Halaman ini hanya membaca simpanan di browser ini. Tidak terhubung ke internet dan tidak mengubah apa pun.</p>
+  <div id="out"></div>
+</main>
+<script>
+(function(){
+  var out = document.getElementById("out");
+  var PREFIX = "cravebites";
+  function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+  function counts(st){
+    var f = ["orders","expenses","products","batches","content","inventory","recipes"];
+    var names = {orders:"order",expenses:"pengeluaran",products:"produk",batches:"batch",content:"konten",inventory:"stok",recipes:"resep"};
+    return f.map(function(k){ return {k:k,n:(st[k]||[]).length,label:names[k]}; });
+  }
+  var items = [];
+  try {
+    for (var i = 0; i < localStorage.length; i++){
+      var k = localStorage.key(i);
+      if (k.indexOf(PREFIX) !== 0) continue;
+      var raw = localStorage.getItem(k) || "";
+      var parsed = null;
+      try { parsed = JSON.parse(raw); } catch(e){}
+      if (parsed && typeof parsed === "object" && parsed.options){
+        var c = counts(parsed);
+        var score = (parsed.orders||[]).length*10 + (parsed.expenses||[]).length*5 + (parsed.batches||[]).length*2 + (parsed.content||[]).length + (parsed.inventory||[]).length;
+        items.push({key:k, raw:raw, st:parsed, c:c, score:score});
+      }
+    }
+  } catch(e){
+    out.innerHTML = '<div class="card"><p><span class="tag bad">Tidak bisa membaca</span></p><p>Browser ini memblokir akses ke penyimpanan. Coba buka halaman ini di browser biasa (bukan mode private).</p></div>';
+    return;
+  }
+  if (!items.length){
+    out.innerHTML = '<div class="card"><p><span class="tag bad">Tidak ada salinan di browser ini</span></p>' +
+      '<p>Tidak ditemukan data crave.bites di browser dan alamat ini. Beberapa kemungkinan:</p><ol>' +
+      '<li>Data diisi di <b>device lain</b> atau <b>browser lain</b> (misalnya HP, atau Safari vs Chrome). Buka halaman ini di sana.</li>' +
+      '<li>Alamat web berbeda (misalnya link pratinjau Claude, bukan link GitHub). Simpanan browser terpisah untuk setiap alamat.</li>' +
+      '<li>Data browser sudah dibersihkan, atau halaman sebelumnya sudah menimpanya dengan data cloud yang kosong.</li></ol>' +
+      '<p class="mut">Kalau kamu masih punya tab lama yang terbuka dari sesi mengisi data, jangan ditutup. Kabari saya.</p></div>';
+    return;
+  }
+  items.sort(function(a,b){ return b.score - a.score; });
+  var best = items[0].score;
+  var html = "";
+  items.forEach(function(it, idx){
+    var isBest = idx === 0 && best > 0;
+    var label = it.key === "cravebites.sby.v1" ? "Data utama di browser ini" :
+                it.key.indexOf("before-cloud") > -1 ? "Cadangan otomatis sebelum tersambung cloud" : ("Salinan: " + it.key);
+    var kb = Math.round(it.raw.length / 1024);
+    html += '<div class="card' + (isBest ? " best" : "") + '" data-i="' + idx + '">' +
+      '<div>' + (isBest ? '<span class="tag ok">Paling lengkap</span>' : "") + '<span class="tag">' + kb + ' KB</span></div>' +
+      '<p style="margin:8px 0 2px"><b>' + esc(label) + '</b></p>' +
+      '<p class="mut" style="margin:0 0 6px">' + it.c.map(function(x){ return "<b>" + x.n + "</b> " + x.label; }).join(" · ") + (it.st.settings && it.st.settings.sample ? ' · <span class="tag">masih data contoh</span>' : "") + '</p>' +
+      '<div class="row"><button data-dl="' + idx + '">Download file</button><button class="ghost" data-cp="' + idx + '">Copy teks</button><button class="ghost" data-sh="' + idx + '">Tampilkan teks</button></div>' +
+      '<textarea hidden readonly></textarea></div>';
+  });
+  html += '<div class="card"><p><b>Setelah dapat filenya</b></p><ol>' +
+    '<li>Kirim file atau teksnya ke diri sendiri (WhatsApp / Drive) sebagai cadangan.</li>' +
+    '<li>Setelah index.html versi baru diupload, buka Settings → Back up my data → tempel teks di kolom Restore.</li></ol></div>';
+  out.innerHTML = html;
+
+  function find(n){ return items[Number(n)]; }
+  out.addEventListener("click", function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    var card = b.closest(".card");
+    if (b.dataset.dl !== undefined){
+      var it = find(b.dataset.dl);
+      var blob = new Blob([it.raw], {type:"application/json"});
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "crave-bites-rescue-" + new Date().toISOString().slice(0,10) + (b.dataset.dl > 0 ? "-" + b.dataset.dl : "") + ".json";
+      document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    } else if (b.dataset.cp !== undefined){
+      var it2 = find(b.dataset.cp), ta = card.querySelector("textarea");
+      ta.value = it2.raw; ta.hidden = false; ta.focus(); ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch(e){}
+      if (navigator.clipboard){ try { navigator.clipboard.writeText(it2.raw); ok = true; } catch(e){} }
+      b.textContent = ok ? "Tersalin ✓" : "Tekan Ctrl/Cmd+C";
+    } else if (b.dataset.sh !== undefined){
+      var ta2 = card.querySelector("textarea");
+      ta2.value = find(b.dataset.sh).raw; ta2.hidden = !ta2.hidden;
+    }
+  });
+})();
+</script>
+</body>
+</html>
